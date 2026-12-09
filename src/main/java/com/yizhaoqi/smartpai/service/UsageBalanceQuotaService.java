@@ -42,15 +42,14 @@ public class UsageBalanceQuotaService extends UsageQuotaService {
         int reserveTokens = Math.max(estimatedPromptTokens, 0) + Math.max(maxCompletionTokens, 0);
         reserveTokens = Math.max(reserveTokens, 1);
 
-        // 检查用户余额是否充足
-        if (!userTokenService.hasEnoughLlmTokens(userId, reserveTokens)) {
+        // 原子"查余额 + 预扣"：并发请求不会同时通过检查，避免把余额扣成负数
+        if (!userTokenService.tryReserveTokens("llm", userId, reserveTokens)) {
             Long balance = userTokenService.getLlmTokenBalance(userId);
             throw new InsufficientBalanceException(
                     "LLM Token 余额不足，预估需要：" + reserveTokens + ", 当前余额：" + balance);
         }
 
-        // 用户余额模式下，不需要实际的 Redis 预留操作，只需要返回一个标记对象
-        // 实际扣减在 settleReservation 中进行，因此也不需要进行异常的恢复逻辑
+        // 余额已在预检阶段预扣，结算时按实际用量多退少补
         return new TokenReservation(
                 "llm", userId, "", "",
                 reserveTokens, reserveTokens,
@@ -65,14 +64,13 @@ public class UsageBalanceQuotaService extends UsageQuotaService {
 
         int estimatedTokens = Math.max(estimateEmbeddingTokens(texts), 1);
 
-        // 检查用户余额是否充足
-        if (!userTokenService.hasEnoughEmbeddingTokens(userId, estimatedTokens)) {
+        // 原子"查余额 + 预扣"，避免并发双花
+        if (!userTokenService.tryReserveTokens("embedding", userId, estimatedTokens)) {
             Long balance = userTokenService.getEmbeddingTokenBalance(userId);
             throw new InsufficientBalanceException(
                     "Embedding Token 余额不足，预估需要：" + estimatedTokens + ", 当前余额：" + balance);
         }
 
-        // 用户余额模式下，不需要实际的 Redis 预留操作
         return new TokenReservation(
                 "embedding", userId, "", "",
                 estimatedTokens, estimatedTokens,
@@ -106,25 +104,26 @@ public class UsageBalanceQuotaService extends UsageQuotaService {
         }
 
         if (reservation.quotaKey().isBlank()) {
+            int reservedTokens = (int) reservation.reservedTokens();
             if (actualTokens <= 0) {
+                // 没有任何实际消耗：把预扣的额度退回去
+                userTokenService.releaseReservedTokens(reservation.scope(), reservation.userId(), reservedTokens);
                 return;
             }
 
-            // 结算用户的token消耗
             try {
                 // 更新总的请求次数
                 userTokenService.incrementUserTotalRequestCount(reservation.scope(), reservation.userId());
 
-                // 根据消耗token扣减用户余额
-                if ("llm".equals(reservation.scope())) {
-                    userTokenService.consumeLlmTokens(reservation.userId(), actualTokens);
-                    logger.info("用户 {} 结算 LLM Token: {}, 剩余额度从预留中扣减",
-                            reservation.userId(), actualTokens);
-                } else if ("embedding".equals(reservation.scope())) {
-                    userTokenService.consumeEmbeddingTokens(reservation.userId(), actualTokens);
-                    logger.info("用户 {} 结算 Embedding Token: {}, 剩余额度从预留中扣减",
-                            reservation.userId(), actualTokens);
-                }
+                // 预扣的是预估量，按实际用量多退少补
+                userTokenService.adjustReservedTokens(reservation.scope(), reservation.userId(),
+                        reservedTokens, actualTokens);
+
+                // 余额已经调整完，这里只写流水，不能再扣一次
+                userTokenService.recordConsumedTokens(reservation.scope(), reservation.userId(), actualTokens);
+
+                logger.info("用户 {} 结算 {} Token：预扣={}, 实际={}",
+                        reservation.userId(), reservation.scope(), reservedTokens, actualTokens);
             } catch (Exception e) {
                 logger.error("结算用户 Token 失败：userId={}, scope={}, tokens={}",
                         reservation.userId(), reservation.scope(), actualTokens, e);
@@ -135,6 +134,25 @@ public class UsageBalanceQuotaService extends UsageQuotaService {
         }
     }
 
+
+    /**
+     * 请求失败/被取消时释放预扣：余额模式下预扣发生在 reserve 阶段，
+     * 父类 abort 依赖 quotaKey，这里必须显式退回，否则用户额度会被白扣。
+     */
+    @Override
+    public void abortReservation(TokenReservation reservation) {
+        if (reservation == null || reservation.noop()) {
+            return;
+        }
+        if (reservation.quotaKey().isBlank()) {
+            userTokenService.releaseReservedTokens(reservation.scope(), reservation.userId(),
+                    (int) reservation.reservedTokens());
+            logger.info("用户 {} 释放预扣 {} Token：scope={}",
+                    reservation.userId(), reservation.reservedTokens(), reservation.scope());
+            return;
+        }
+        super.abortReservation(reservation);
+    }
 
     /**
      * 获取用户使用情况快照

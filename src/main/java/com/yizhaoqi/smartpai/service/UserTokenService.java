@@ -19,6 +19,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -118,6 +119,82 @@ public class UserTokenService {
             logger.warn("无法解析 Embedding Token 余额：userId={}, value={}", userId, value);
             return 0L;
         }
+    }
+
+    /**
+     * 预扣脚本：先比较余额再 DECRBY，两步在同一脚本内原子完成。
+     *
+     * <p>旧实现是"先查余额、通过后再扣"（`reserveLlmTokens` 只查不扣，
+     * 真正扣费在 `consumeLlmTokens`），两个并发请求可以同时通过检查，
+     * 最终把余额扣成负数。这里把"检查 + 占用"合并成一次原子操作。
+     *
+     * <p>返回：成功时为新余额（≥0），余额不足时返回 -1。
+     */
+    private static final DefaultRedisScript<Long> RESERVE_TOKEN_SCRIPT = new DefaultRedisScript<>(
+            "local b = tonumber(redis.call('GET', KEYS[1]) or '0') "
+                    + "local need = tonumber(ARGV[1]) "
+                    + "if b < need then return -1 end "
+                    + "redis.call('DECRBY', KEYS[1], need) "
+                    + "return b - need",
+            Long.class);
+
+    /**
+     * 原子预扣额度：余额充足则扣减并返回 true，不足返回 false。
+     */
+    public boolean tryReserveTokens(String scope, String userId, int tokens) {
+        String key = tokenKey(scope, userId);
+        // 首次访问需要先初始化赠送额度，否则 GET 为空会被当成 0
+        balanceOf(scope, userId);
+        Long remain = stringRedisTemplate.execute(RESERVE_TOKEN_SCRIPT, List.of(key), String.valueOf(Math.max(tokens, 1)));
+        return remain != null && remain >= 0;
+    }
+
+    /**
+     * 结算预扣：把"预扣的 reserved"调整为"实际 actual"（多退少补），返回最新余额。
+     */
+    public long adjustReservedTokens(String scope, String userId, int reservedTokens, int actualTokens) {
+        int delta = actualTokens - reservedTokens;
+        if (delta != 0) {
+            stringRedisTemplate.opsForValue().increment(tokenKey(scope, userId), delta);
+        }
+        return balanceOf(scope, userId);
+    }
+
+    /**
+     * 释放预扣（请求失败/取消时调用）。
+     */
+    public void releaseReservedTokens(String scope, String userId, int tokens) {
+        if (tokens > 0) {
+            stringRedisTemplate.opsForValue().increment(tokenKey(scope, userId), tokens);
+        }
+    }
+
+    /**
+     * 仅记账：余额已在预扣/结算阶段处理完，这里只写流水（按天聚合）。
+     */
+    public void recordConsumedTokens(String scope, String userId, int actualTokens) {
+        if (actualTokens <= 0) {
+            return;
+        }
+        long after = balanceOf(scope, userId);
+        long before = after + actualTokens;
+        recordTokenConsume(userId, tokenTypeOf(scope), actualTokens, before, after);
+    }
+
+    private String tokenKey(String scope, String userId) {
+        return "embedding".equals(scope) ? buildEmbeddingTokenKey(userId) : buildLlmTokenKey(userId);
+    }
+
+    private long balanceOf(String scope, String userId) {
+        return "embedding".equals(scope)
+                ? getEmbeddingTokenBalance(userId)
+                : getLlmTokenBalance(userId);
+    }
+
+    private UserTokenRecord.TokenType tokenTypeOf(String scope) {
+        return "embedding".equals(scope)
+                ? UserTokenRecord.TokenType.EMBEDDING
+                : UserTokenRecord.TokenType.LLM;
     }
 
     /**

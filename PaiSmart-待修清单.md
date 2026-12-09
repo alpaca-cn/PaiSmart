@@ -14,7 +14,7 @@
 |---|---|---|---|---|
 | 1 | 停止生成不校验归属 **✅ 已修复 2026-12-08** | `ChatHandler.stopResponse` 989-1027 行 | 任意已登录用户只要拿到 `generationId` 就能停掉别人的生成（IDOR） | 已改：先 `getGeneration` 取 meta，校验 `meta.userId()` 与当前用户一致，不一致回 403 且不触碰业务状态；回归测试 `ChatHandlerStopAuthorizationTest` |
 | 2 | WebSocket 长连接不随登出/过期失效 **✅ 已修复 2026-12-09** | `ChatWebSocketHandler.handleTextMessage` 77 行；`JwtUtils.extractUserIdFromToken` 144-152 行；`ChatSessionRegistry.getCurrentSession` 45-47 行（无调用点） | 用户登出或 token 过期后，旧连接仍能继续提问；`extractUserIdFromToken` 忽略过期且不查 Redis 黑名单 | 已改：业务消息处理前 `validateToken`（覆盖过期/吊销/签名），失效则发错误帧 + `close(1008)`；心跳不校验以免放大 Redis QPS。回归测试 `ChatWebSocketAuthTest` |
-| 3 | 余额模式预检只查不扣，并发可双花 | `UsageBalanceQuotaService.reserveLlmTokens` 46-58 行；`UserTokenService.consumeLlmTokens` 139-144 行 | 同一用户两个请求同时通过预检，实际扣费时余额可被扣成负数 | 用 Lua 原子完成「查余额 + DECRBY 预扣 + 不足回滚」，或引入带版本号的乐观锁 |
+| 3 | 余额模式预检只查不扣，并发可双花 **✅ 已修复 2026-12-09** | `UsageBalanceQuotaService.reserveLlmTokens` 46-58 行；`UserTokenService.consumeLlmTokens` 139-144 行 | 同一用户两个请求同时通过预检，实际扣费时余额可被扣成负数 | 已改：Lua 原子「查余额 + DECRBY 预扣」（`RESERVE_TOKEN_SCRIPT`），结算 `adjustReservedTokens` 多退少补、`abortReservation` 回滚、`recordConsumedTokens` 只记账不二次扣费；回归测试 `BalanceDoubleSpendTest` |
 | 4 | 记账失败被吞且无对账/重建 | `UserTokenService.recordTokenIncrease` 378-380 行、`recordTokenConsume` 423-425 行；全库无 rebuild | Redis 已扣/已加，MySQL 无记录，账目永久漂移且无人知晓 | 记账失败落补偿表或重试队列，至少打点告警；新增每日对账任务（只告警不自动改） |
 | 5 | 全局预算 `INCR` 后 `EXPIRE` 非原子 **✅ 已修复 2026-12-08** | `UsageQuotaService.reserveGlobalRollingTokens` 330-333 行 | 若 `EXPIRE` 失败，产生无 TTL 的 `budget:llm:global:*`，累计超限后全站永久 429 | 已改：Lua 原子脚本（`INCRBY` + `TTL<0` 才 `EXPIRE`），每次调用自愈僵尸 key；回归测试 `GlobalBudgetTtlTest` + 真实 Redis 行为验证 |
 
