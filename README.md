@@ -43,6 +43,7 @@
 |---|---|---|---|
 | 1 | **越权停止生成（IDOR）**：拿到他人 `generationId` 即可停掉对方回答 | `stopResponse` 增加归属校验，越权回 403 且不触碰业务状态 | `ChatHandlerStopAuthorizationTest`（3 例） |
 | 2 | **全局预算 TTL 非原子**：`INCR` 后单独 `EXPIRE`，一次失败即产生永不过期的 key，累计超限后全站永久 429 | 改为 Lua 原子脚本（`INCRBY` + `TTL<0` 才 `EXPIRE`），并自愈历史僵尸 key | 真实 Redis 行为验证 + `GlobalBudgetTtlTest` |
+| 3 | **WebSocket 长连接不随登出/过期失效**：握手后不再校验 token，登出或过期后旧连接仍可提问 | 业务消息处理前重校验 `validateToken`（覆盖过期/吊销/签名），失效即发错误帧并 `close(1008)`；心跳不校验以免放大 Redis QPS | `ChatWebSocketAuthTest`（3 例） |
 
 > 完整的待修清单与每条修复过程见 `docs/派聪明-通关手册.md` §6.9。
 

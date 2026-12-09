@@ -74,13 +74,25 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) {
-        String userId = extractUserId(extractToken(session));
+        String jwtToken = extractToken(session);
+        String userId = extractUserId(jwtToken);
         try {
             String payload = message.getPayload();
 
             // 心跳消息只用于保活连接，不进入聊天处理链路。
             if (HEARTBEAT_PING.equals(payload)) {
                 session.sendMessage(new TextMessage(HEARTBEAT_PONG));
+                return;
+            }
+
+            // 业务消息必须重新校验 token：连接建立后 token 仍可能过期或被登出吊销，
+            // 而 WebSocket 只在握手时鉴权一次（JwtUtils.validateToken 同时覆盖过期、
+            // 签名与 Redis 黑白名单，见 JwtUtils:95-126）。
+            if (!jwtUtils.validateToken(jwtToken)) {
+                logger.warn("拒绝已失效 token 的 WebSocket 消息，用户ID: {}，会话ID: {}",
+                        userId, session.getId());
+                sendErrorMessage(session, "登录状态已失效，请重新登录");
+                session.close(CloseStatus.POLICY_VIOLATION);
                 return;
             }
 
