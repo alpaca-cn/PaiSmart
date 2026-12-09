@@ -1,0 +1,12 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="PaiSmart-Backend (JDK17)" type="SpringBootApplicationConfigurationType" factoryName="Spring Boot">
+    <module name="SmartPAI" />
+    <option name="SPRING_BOOT_MAIN_CLASS" value="com.yizhaoqi.smartpai.SmartPaiApplication" />
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$" />
+    <option name="ALTERNATIVE_JRE_PATH" value="17" />
+    <option name="ALTERNATIVE_JRE_PATH_ENABLED" value="true" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

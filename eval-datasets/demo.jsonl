@@ -1,0 +1,2 @@
+{"id":"c1","question":"报销要几步，主管多久内审批","expectedFileNames":["eval-sample.txt"],"referenceAnswer":"三步，主管三个工作日内审批"}
+{"id":"c2","question":"财务什么时候打款","expectedFileNames":["eval-sample.txt"],"referenceAnswer":"复核后五个工作日内打款"}
