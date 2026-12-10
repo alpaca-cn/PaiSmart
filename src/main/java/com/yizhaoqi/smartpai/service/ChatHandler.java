@@ -7,6 +7,7 @@ import com.yizhaoqi.smartpai.service.citation.CitationVerdict;
 import com.yizhaoqi.smartpai.service.citation.CitationVerificationService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yizhaoqi.smartpai.entity.SearchResult;
+import com.yizhaoqi.smartpai.exception.InsufficientBalanceException;
 import com.yizhaoqi.smartpai.exception.RateLimitExceededException;
 import com.yizhaoqi.smartpai.utils.RequestDeadline;
 import org.slf4j.Logger;
@@ -235,6 +236,14 @@ public class ChatHandler {
                                     long deadlineNanos) {
         try (RequestDeadline.Scope ignored = RequestDeadline.open(deadlineNanos)) {
             runReActLoop(userId, userMessage, conversationId, generationId, history, responseFuture);
+        } catch (RateLimitExceededException e) {
+            // 余额不足（InsufficientBalanceException）也属于这一类：
+            // 必须告诉用户"去充值"，不能吞成通用的"AI 服务暂时不可用"。
+            logger.warn("生成被额度限制终止: generationId={}, reason={}", generationId, e.getMessage());
+            chatGenerationStateService.markFailed(generationId, e.getMessage());
+            sendRateLimitMessage(userId, generationId, e);
+            sendCompletionNotification(userId, generationId, conversationId, true, false);
+            cleanupGenerationState(generationId, e);
         } catch (Exception e) {
             logger.error("ReAct 循环执行失败: generationId={}", generationId, e);
             chatGenerationStateService.markFailed(generationId, e.getMessage());
@@ -973,13 +982,20 @@ public class ChatHandler {
         chatSessionRegistry.sendJsonToUser(userId, errorResponse);
     }
 
-    private void sendRateLimitMessage(String userId, String generationId, RateLimitExceededException exception) {
+    void sendRateLimitMessage(String userId, String generationId, RateLimitExceededException exception) {
         Map<String, Object> payload = new HashMap<>();
         payload.put("type", "error");
         payload.put("generationId", generationId);
-        payload.put("code", 429);
-        payload.put("message", exception.getMessage());
-        payload.put("retryAfterSeconds", exception.getRetryAfterSeconds());
+        if (exception instanceof InsufficientBalanceException) {
+            // 余额不足不是"稍后重试"能解决的，必须引导用户去充值
+            payload.put("code", 402);
+            payload.put("action", "recharge");
+            payload.put("message", exception.getMessage());
+        } else {
+            payload.put("code", 429);
+            payload.put("message", exception.getMessage());
+            payload.put("retryAfterSeconds", exception.getRetryAfterSeconds());
+        }
         chatSessionRegistry.sendJsonToUser(userId, payload);
     }
 

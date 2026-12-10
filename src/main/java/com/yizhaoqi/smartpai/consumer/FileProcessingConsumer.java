@@ -1,6 +1,7 @@
 package com.yizhaoqi.smartpai.consumer;
 
 import com.yizhaoqi.smartpai.config.KafkaConfig;
+import com.yizhaoqi.smartpai.exception.EmptyDocumentException;
 import com.yizhaoqi.smartpai.exception.InsufficientBalanceException;
 import com.yizhaoqi.smartpai.model.FileProcessingTask;
 import com.yizhaoqi.smartpai.service.DocumentService;
@@ -98,10 +99,11 @@ public class FileProcessingConsumer {
             // 任务已被定时任务改回待处理并重新投递，交给新的认领者，这条消息正常提交
             log.warn("向量化认领已失效，放弃本次处理: fileMd5={}", task.getFileMd5());
         } catch (Exception e) {
-            if (isInsufficientBalance(e)) {
-                // 余额不足重试多少次结果都一样，每次重试还要重新解析整份文件、占住消费线程，直接标记失败并提交消息
+            if (isInsufficientBalance(e) || isEmptyDocument(e)) {
+                // 余额不足 / 文档解析不出内容：重试多少次结果都一样，且每次重试都要重新解析整份文件、占住消费线程，
+                // 直接标记失败并提交消息
                 leaseService.fail(lease, e);
-                log.warn("用户余额不足，向量化失败且不重试: fileMd5={}, userId={}, reason={}",
+                log.warn("任务确定性失败，不重试: fileMd5={}, userId={}, reason={}",
                         task.getFileMd5(), task.getUserId(), e.getMessage());
                 return;
             }
@@ -113,8 +115,16 @@ public class FileProcessingConsumer {
     }
 
     private static boolean isInsufficientBalance(Throwable error) {
+        return hasCause(error, InsufficientBalanceException.class);
+    }
+
+    private static boolean isEmptyDocument(Throwable error) {
+        return hasCause(error, EmptyDocumentException.class);
+    }
+
+    private static boolean hasCause(Throwable error, Class<? extends Throwable> type) {
         for (Throwable current = error; current != null; current = current.getCause()) {
-            if (current instanceof InsufficientBalanceException) {
+            if (type.isInstance(current)) {
                 return true;
             }
         }

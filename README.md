@@ -45,6 +45,8 @@
 | 2 | **全局预算 TTL 非原子**：`INCR` 后单独 `EXPIRE`，一次失败即产生永不过期的 key，累计超限后全站永久 429 | 改为 Lua 原子脚本（`INCRBY` + `TTL<0` 才 `EXPIRE`），并自愈历史僵尸 key | 真实 Redis 行为验证 + `GlobalBudgetTtlTest` |
 | 3 | **WebSocket 长连接不随登出/过期失效**：握手后不再校验 token，登出或过期后旧连接仍可提问 | 业务消息处理前重校验 `validateToken`（覆盖过期/吊销/签名），失效即发错误帧并 `close(1008)`；心跳不校验以免放大 Redis QPS | `ChatWebSocketAuthTest`（3 例） |
 | 4 | **余额预检只查不扣（双花）**：预检与扣费分两段，并发请求可同时通过，余额可被扣成负数 | 预检改为 Lua 原子「查余额 + DECRBY 预扣」，结算按实际多退少补、失败回滚；记账与扣费分离，避免二次扣费 | `BalanceDoubleSpendTest`（4 例） |
+| 5 | **余额不足被吞成「AI 服务暂时不可用」**：`InsufficientBalanceException` 属于 429 家族，但异步 ReAct 循环只走通用 catch | 增加额度类异常分支：余额不足推 `code=402 + action=recharge`，普通限流仍为 429 + `retryAfterSeconds` | `ChatBalanceErrorTest`（2 例） |
+| 6 | **解析出 0 块仍标记完成**：只打一条 WARN 就返回成功，前端显示「已完成」但检索不到内容 | 抛 `EmptyDocumentException`，消费端识别为确定性失败、标记 FAILED 且不重试 | `EmptyDocumentGuardTest`（1 例） |
 
 > 完整的待修清单与每条修复过程见 `docs/派聪明-通关手册.md` §6.9。
 

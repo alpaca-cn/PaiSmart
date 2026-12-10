@@ -2,6 +2,7 @@ package com.yizhaoqi.smartpai.service;
 
 import com.yizhaoqi.smartpai.client.EmbeddingClient;
 import com.yizhaoqi.smartpai.entity.EsDocument;
+import com.yizhaoqi.smartpai.exception.EmptyDocumentException;
 import com.yizhaoqi.smartpai.model.DocumentVector;
 import com.yizhaoqi.smartpai.model.FileUpload;
 import com.yizhaoqi.smartpai.repository.DocumentVectorRepository;
@@ -107,12 +108,18 @@ public class VectorizationService {
             }
 
             if (totalChunks == 0) {
-                logger.warn("未找到分块内容，fileMd5: {}", fileMd5);
+                // 没有分块 = 文档解析不出内容（空文件/损坏/扫描件无文字层）。
+                // 旧实现只打一条 WARN 就返回成功，前端显示"已完成"但知识库里查不到任何内容。
+                throw new EmptyDocumentException(
+                        "文档未解析出任何内容，可能为空文件、损坏文件或扫描件（无文字层）: " + fileMd5);
             } else {
                 logger.info("向量化完成，fileMd5: {}, chunks: {}, tokens: {}", fileMd5, totalChunks, totalTokens);
             }
             return new VectorizationUsageResult(totalTokens, totalChunks, modelVersion);
         } catch (VectorizationLeaseLostException e) {
+            throw e;
+        } catch (EmptyDocumentException e) {
+            // 空文档是确定性失败，保持原类型向上抛，消费端据此不做重试
             throw e;
         } catch (Exception e) {
             logger.error("向量化失败，fileMd5: {}", fileMd5, e);

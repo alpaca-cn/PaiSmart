@@ -22,8 +22,8 @@
 
 | ID | 问题 | 位置 | 影响 | 建议修法 |
 |---|---|---|---|---|
-| 6 | 余额不足被吞成“AI 服务暂时不可用” | `ChatHandler.runReActLoopSafely` 238-243 行 → `handleError` 967-973 行；异常定义 `InsufficientBalanceException:6` | 用户看到通用错误，会一直重试而不是去充值；真实原因只在 Redis meta 里 | `catch (InsufficientBalanceException)` 放在通用 catch 之前，推 `code=402` + `action=recharge`，文案带余额与所需额度 |
-| 7 | 抽出 0 个分块仍置 COMPLETED | `VectorizationService.vectorizeWithUsage`（只 warn 不抛） | 扫描件/损坏文件上传后显示“成功”，但知识库里查不到任何内容 | 块数为 0 抛异常或直接标 FAILED 并写 `vectorization_error_message`；空文件参照“余额不足”分支不重试 |
+| 6 | 余额不足被吞成“AI 服务暂时不可用” **✅ 已修复 2026-12-10** | `ChatHandler.runReActLoopSafely` 238-243 行 → `handleError` 967-973 行；异常定义 `InsufficientBalanceException:6` | 用户看到通用错误，会一直重试而不是去充值；真实原因只在 Redis meta 里 | 已改：`runReActLoopSafely` 增加 `RateLimitExceededException` 分支；`sendRateLimitMessage` 对余额不足推 `code=402 + action=recharge`，普通限流仍 429。回归测试 `ChatBalanceErrorTest` |
+| 7 | 抽出 0 个分块仍置 COMPLETED **✅ 已修复 2026-12-10** | `VectorizationService.vectorizeWithUsage`（只 warn 不抛） | 扫描件/损坏文件上传后显示“成功”，但知识库里查不到任何内容 | 已改：抛 `EmptyDocumentException`；`FileProcessingConsumer` 识别为确定性失败 → `lease.fail` + 不重试。回归测试 `EmptyDocumentGuardTest` |
 | 8 | PDF 解析引擎配置与实现冲突 | `ParseService` PDF 分支只调用 `parsePdfWithLiteParse`，非 `liteparse` 抛 `IOException("不支持的 PDF 解析引擎")`；`.env` 中 `FILE_PARSING_PDF_ENGINE=tika` | 配了 tika 也不会走 Tika，而是直接失败；配置项形同虚设 | 二选一：实现 Tika 分支并回退，或把 `.env` 改回 `liteparse` 并删掉该配置项 |
 | 9 | 消费账本并发丢更新 | `UserTokenService.recordTokenConsume` 395-403 行（先查后改再 save） | 同一天两个请求并发结算，后写覆盖先写，账本少记 | 改成原子 SQL：`UPDATE ... SET amount = amount + ?, request_count = request_count + 1`；配合 `(user_id, record_date, token_type, change_type)` 唯一索引 |
 | 10 | 首次余额初始化非原子 | `UserTokenService.getLlmTokenBalance` 83-89 行 | 并发首次访问会重复写“注册赠送”，账本金额虚增、无法与余额对上 | 用 `setIfAbsent` 抢初始化权，只有抢到的线程写赠送记录 |
